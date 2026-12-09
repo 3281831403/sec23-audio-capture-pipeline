@@ -1,12 +1,15 @@
 """Bounded store for assembled quota results.
 
-The key of an entry is the preset and the limit: the two things that decide how
-long a result list may be.  When the store is full one resident is dropped so a
-burst of distinct quotas cannot grow it without bound; the victim is the
-first key in sort order, which keeps a run reproducible while the popularity of
-quotas is still unknown.
+The key of an entry is the *whole* request ``(preset, min_score, limit)``:
+all three decide the answer, so two requests that share a preset and a limit
+but differ in the score floor must never share a resident.  Values are the
+final, already ordered and trimmed hit lists; the store never mutates them.
 
-Values are handed back exactly as they were stored.
+The resident count is a hard bound: capacity ``0`` disables storage entirely
+(a request is always assembled), capacity ``c`` keeps at most ``c`` entries.
+When the store is full a resident is dropped; the victim is the first key in
+sort order, which keeps a run reproducible while the popularity of quotas is
+still unknown.
 """
 
 from __future__ import annotations
@@ -23,7 +26,8 @@ class Cache:
 
     @staticmethod
     def key_of(spec):
-        return (spec.get("preset"), spec.get("limit"))
+        """The full identity of a quota request."""
+        return (spec.get("preset"), spec.get("min_score"), spec.get("limit"))
 
     def get(self, spec):
         key = self.key_of(spec)
@@ -35,7 +39,12 @@ class Cache:
 
     def put(self, spec, value):
         key = self.key_of(spec)
-        if key not in self._data and len(self._data) > self.capacity:
+        if key in self._data:
+            self._data[key] = value
+            return
+        if self.capacity <= 0:
+            return
+        if len(self._data) >= self.capacity:
             victims = sorted(self._data)
             self._data.pop(victims[0])
         self._data[key] = value
